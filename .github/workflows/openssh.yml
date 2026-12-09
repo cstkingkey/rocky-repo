@@ -86,6 +86,8 @@ jobs:
           wget -q "${BASE_URL}/${TAR_NAME}" -O ~/rpmbuild/SOURCES/"${TAR_NAME}"
 
           cat << 'EOF' > ~/rpmbuild/SPECS/openssh-pq.spec
+          %global debug_package %{nil}
+          
           Name:           openssh-pq
           Version:        %{ssh_ver}
           Release:        1%{?dist}
@@ -160,6 +162,10 @@ jobs:
           /usr/local/openssh-pq
           %config(noreplace) /etc/profile.d/openssh-pq.sh
           %config(noreplace) /etc/systemd/system/sshd.service.d/override.conf
+          
+          %changelog
+          * Wed Dec 09 2026 Automated Builder <builder@localhost> - %{version}-1
+          - Automated build of OpenSSH Portable with Post-Quantum support
           EOF
 
           rpmbuild -bb --define "ssh_ver ${SSH_VER}" ~/rpmbuild/SPECS/openssh-pq.spec
