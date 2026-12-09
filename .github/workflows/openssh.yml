@@ -284,5 +284,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.check-version.outputs.tag }}
           SSH_VER: ${{ needs.check-version.outputs.version }}
+          REPO: ${{ github.repository }}
         run: |
           gh release create "$TAG" artifacts/*.rpm \
+            --repo "$REPO" \
+            --title "OpenSSH PQ $SSH_VER RPM (Rocky Linux 9 & 10)" \
+            --notes "已通过端到端安装与双向后量子连接测试（Rocky Linux 9 .el9 与 Rocky Linux 10 .el10）。支持 ML-KEM-768 密钥交换、ML-DSA-44-Ed25519 签名、SFTP 及 SELinux 自动配置。"
