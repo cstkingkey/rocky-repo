@@ -1,0 +1,263 @@
+name: Build & Test OpenSSH PQ RPM for Rocky Linux
+
+on:
+  workflow_dispatch:
+    inputs:
+      force_build:
+        description: '强制重新编译当前最新版本 RPM'
+        required: false
+        default: false
+        type: boolean
+  schedule:
+    # 每天 UTC 04:15（东京时间 13:15）自动检测上游更新
+    - cron: "15 4 * * *"
+
+permissions:
+  contents: write
+
+jobs:
+  check-version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.get_ver.outputs.version }}
+      tag: ${{ steps.get_ver.outputs.tag }}
+      should_build: ${{ steps.check_rel.outputs.should_build }}
+    steps:
+      - name: 获取上游 OpenSSH 最新稳定版本
+        id: get_ver
+        run: |
+          LATEST_TAR=$(curl -fsSL https://openbsd.org | grep -oE 'openssh-[0-9]+\.[0-9]+p[0-9]+\.tar\.gz' | sort -V | tail -n 1)
+          VERSION=$(echo "$LATEST_TAR" | sed -E 's/^openssh-(.*)\.tar\.gz$/\1/')
+          echo "检测到上游最新版本: $VERSION"
+          echo "version=$VERSION" >> $GITHUB_OUTPUT
+          echo "tag=v$VERSION" >> $GITHUB_OUTPUT
+
+      - name: 检查是否已发布该版本 Release
+        id: check_rel
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${{ steps.get_ver.outputs.tag }}"
+          if [ "${{ inputs.force_build }}" == "true" ]; then
+            echo "should_build=true" >> $GITHUB_OUTPUT
+          elif gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG 已存在，跳过本次编译。"
+            echo "should_build=false" >> $GITHUB_OUTPUT
+          else
+            echo "发现新版本 $TAG，准备构建并测试 RPM！"
+            echo "should_build=true" >> $GITHUB_OUTPUT
+          fi
+
+  build-and-test-rpm:
+    needs: check-version
+    if: needs.check-version.outputs.should_build == 'true'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        rocky_ver: ['9', '10']
+    container:
+      image: rockylinux/rockylinux:${{ matrix.rocky_ver }}
+
+    steps:
+      - name: 安装 RPM 构建工具与编译依赖
+        run: |
+          dnf install -y rpm-build rpmdevtools gcc make perl zlib-devel openssl-devel pam-devel libselinux-devel wget tar gzip
+
+      - name: 编写 RPM SPEC 并构建原生 RPM 包
+        env:
+          SSH_VER: ${{ needs.check-version.outputs.version }}
+        run: |
+          rpmdev-setuptree
+          wget -q "https://openbsd.org{SSH_VER}.tar.gz" -O ~/rpmbuild/SOURCES/openssh-${SSH_VER}.tar.gz
+
+          cat << 'EOF' > ~/rpmbuild/SPECS/openssh-pq.spec
+          Name:           openssh-pq
+          Version:        %{ssh_ver}
+          Release:        1%{?dist}
+          Summary:        OpenSSH Portable with Post-Quantum Cryptography (ML-KEM & ML-DSA)
+          License:        BSD
+          URL:            https://openssh.com
+          Source0:        openssh-%{version}.tar.gz
+
+          BuildRequires:  gcc, make, perl, zlib-devel, openssl-devel, pam-devel, libselinux-devel
+          Requires:       openssh-server, policycoreutils-python-utils
+
+          %description
+          Custom side-by-side build of OpenSSH Portable installed under /usr/local/openssh-pq,
+          supporting full Post-Quantum key exchange and signatures while reusing /etc/ssh configs.
+
+          %prep
+          %setup -q -n openssh-%{version}
+
+          %build
+          ./configure \
+            --prefix=/usr/local/openssh-pq \
+            --sysconfdir=/etc/ssh \
+            --with-pam \
+            --with-selinux \
+            --with-privsep-path=/var/empty
+          make %{?_smp_mflags}
+
+          %install
+          rm -rf %{buildroot}
+          make install DESTDIR=%{buildroot}
+
+          # 注册客户端全局 PATH 优先级
+          mkdir -p %{buildroot}/etc/profile.d
+          cat << 'PROFILE' > %{buildroot}/etc/profile.d/openssh-pq.sh
+          export PATH="/usr/local/openssh-pq/bin:$PATH"
+          PROFILE
+
+          # 写入 systemd 覆盖单元平滑接管系统 sshd 服务
+          mkdir -p %{buildroot}/etc/systemd/system/sshd.service.d
+          cat << 'UNIT' > %{buildroot}/etc/systemd/system/sshd.service.d/override.conf
+          [Service]
+          ExecStart=
+          ExecStart=/usr/local/openssh-pq/sbin/sshd -D $OPTIONS
+          UNIT
+
+          %post
+          if command -v semanage >/dev/null 2>&1; then
+            semanage fcontext -a -t sshd_exec_t "/usr/local/openssh-pq/sbin/sshd" 2>/dev/null || \
+            semanage fcontext -m -t sshd_exec_t "/usr/local/openssh-pq/sbin/sshd" 2>/dev/null || true
+          fi
+          if command -v restorecon >/dev/null 2>&1; then
+            restorecon -v /usr/local/openssh-pq/sbin/sshd >/dev/null 2>&1 || true
+          fi
+
+          # 兼容无 systemd 的容器环境，仅在 systemd 运行时执行重载
+          if [ -d /run/systemd/system ]; then
+            systemctl daemon-reload
+            if /usr/local/openssh-pq/sbin/sshd -t >/dev/null 2>&1; then
+              systemctl try-restart sshd >/dev/null 2>&1 || true
+            fi
+          fi
+
+          %postun
+          if [ "$1" -eq 0 ]; then
+            if command -v semanage >/dev/null 2>&1; then
+              semanage fcontext -d -t sshd_exec_t "/usr/local/openssh-pq/sbin/sshd" 2>/dev/null || true
+            fi
+            if [ -d /run/systemd/system ]; then
+              systemctl daemon-reload
+              systemctl try-restart sshd >/dev/null 2>&1 || true
+            fi
+          fi
+
+          %files
+          /usr/local/openssh-pq
+          %config(noreplace) /etc/profile.d/openssh-pq.sh
+          %config(noreplace) /etc/systemd/system/sshd.service.d/override.conf
+          EOF
+
+          rpmbuild -bb --define "ssh_ver ${SSH_VER}" ~/rpmbuild/SPECS/openssh-pq.spec
+
+          mkdir -p "${GITHUB_WORKSPACE}/dist"
+          cp ~/rpmbuild/RPMS/*/*.rpm "${GITHUB_WORKSPACE}/dist/"
+
+      - name: 🧪 端到端安装与后量子功能验证测试
+        env:
+          SSH_VER: ${{ needs.check-version.outputs.version }}
+        run: |
+          set -euo pipefail
+          echo "=== 1. 测试 dnf 本地安装 RPM 包 ==="
+          dnf install -y "${GITHUB_WORKSPACE}"/dist/openssh-pq-*.rpm
+
+          echo "=== 2. 验证环境变量与二进制版本 ==="
+          source /etc/profile.d/openssh-pq.sh
+          which ssh | grep -q "/usr/local/openssh-pq/bin/ssh"
+          ssh -V 2>&1 | grep -q "OpenSSH_${SSH_VER}"
+          echo "版本校验通过: $(ssh -V 2>&1)"
+
+          echo "=== 3. 验证后量子算法支持 (ML-KEM 与 ML-DSA) ==="
+          ssh -Q kex | grep -q "mlkem768x25519-sha256"
+          ssh -Q key | grep -q "ssh-mldsa44-ed25519"
+          echo "后量子算法清单校验通过！"
+
+          echo "=== 4. 生成后量子主机密钥与用户密钥，配置测试 sshd 实例 ==="
+          mkdir -p /etc/ssh /var/empty /root/.ssh
+          chmod 700 /root /root/.ssh /var/empty
+
+          ssh-keygen -t mldsa44-ed25519 -f /etc/ssh/ssh_host_mldsa44_ed25519_key -N ""
+          ssh-keygen -t mldsa44-ed25519 -f /root/.ssh/id_mldsa44_ed25519 -N ""
+          cp /root/.ssh/id_mldsa44_ed25519.pub /root/.ssh/authorized_keys
+          chmod 600 /root/.ssh/authorized_keys
+
+          cat << 'SSHD_TEST' > /tmp/sshd_test.conf
+          Port 2222
+          ListenAddress 127.0.0.1
+          HostKey /etc/ssh/ssh_host_mldsa44_ed25519_key
+          PermitRootLogin yes
+          PubkeyAuthentication yes
+          PasswordAuthentication no
+          UsePAM no
+          AuthorizedKeysFile /root/.ssh/authorized_keys
+          KexAlgorithms mlkem768x25519-sha256
+          HostKeyAlgorithms ssh-mldsa44-ed25519
+          PubkeyAcceptedAlgorithms ssh-mldsa44-ed25519
+          Ciphers aes256-gcm@openssh.com
+          Subsystem sftp /usr/local/openssh-pq/libexec/sftp-server
+          SSHD_TEST
+
+          echo "=== 5. 校验 sshd_config 语法并启动测试进程 ==="
+          /usr/local/openssh-pq/sbin/sshd -t -f /tmp/sshd_test.conf
+          /usr/local/openssh-pq/sbin/sshd -f /tmp/sshd_test.conf -E /tmp/sshd_test.log
+          sleep 1
+
+          echo "=== 6. 执行真实双向后量子 SSH 登录回路测试 ==="
+          SSH_OUT=$(ssh -vv -p 2222 \
+            -i /root/.ssh/id_mldsa44_ed25519 \
+            -o StrictHostKeyChecking=no \
+            -o UserKnownHostsFile=/dev/null \
+            -o KexAlgorithms=mlkem768x25519-sha256 \
+            -o HostKeyAlgorithms=ssh-mldsa44-ed25519 \
+            -o PubkeyAcceptedAlgorithms=ssh-mldsa44-ed25519 \
+            -o Ciphers=aes256-gcm@openssh.com \
+            root@127.0.0.1 "echo PQ_HANDSHAKE_OK" 2>&1)
+
+          echo "$SSH_OUT" | grep -q "PQ_HANDSHAKE_OK"
+          echo "$SSH_OUT" | grep -q "kex: algorithm: mlkem768x25519-sha256"
+          echo "$SSH_OUT" | grep -q "Server host key: ssh-mldsa44-ed25519"
+          echo "$SSH_OUT" | grep -q "cipher: aes256-gcm@openssh.com"
+          echo "✅ 双向后量子密钥交换、后量子签名认证与硬件 AES-GCM 握手全部验证成功！"
+
+          echo "=== 7. 测试 SFTP 子系统可用性 ==="
+          echo "ls" | sftp -P 2222 \
+            -i /root/.ssh/id_mldsa44_ed25519 \
+            -o StrictHostKeyChecking=no \
+            -o UserKnownHostsFile=/dev/null \
+            root@127.0.0.1 >/dev/null
+          echo "✅ SFTP 子系统功能正常！"
+
+          echo "=== 8. 清理测试进程并验证 dnf 卸载与 systemd 覆盖文件清理 ==="
+          pkill -f "/tmp/sshd_test.conf" || true
+          dnf remove -y openssh-pq
+          [ ! -d /usr/local/openssh-pq ]
+          [ ! -f /etc/systemd/system/sshd.service.d/override.conf ]
+          echo "✅ RPM 卸载与系统还原测试全部通过！"
+
+      - name: 上传已通过测试的 RPM 构建产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: openssh-pq-rpm-el${{ matrix.rocky_ver }}
+          path: dist/*.rpm
+
+  publish-release:
+    needs: [check-version, build-and-test-rpm]
+    runs-on: ubuntu-latest
+    steps:
+      - name: 下载所有 RPM 包
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: 自动创建 Release 并发布 RPM 安装包
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.check-version.outputs.tag }}
+          SSH_VER: ${{ needs.check-version.outputs.version }}
+        run: |
+          gh release create "$TAG" artifacts/*.rpm \
+            --title "OpenSSH PQ $SSH_VER RPM (Rocky Linux 9 & 10)" \
