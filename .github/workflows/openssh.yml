@@ -163,6 +163,9 @@ jobs:
 
           %files
           /usr/local/openssh-pq
+          %config(noreplace) /etc/ssh/moduli
+          %config(noreplace) /etc/ssh/ssh_config
+          %config(noreplace) /etc/ssh/sshd_config
           %config(noreplace) /etc/profile.d/openssh-pq.sh
           %config(noreplace) /etc/systemd/system/sshd.service.d/override.conf
           
