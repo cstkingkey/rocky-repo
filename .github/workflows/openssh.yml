@@ -9,11 +9,15 @@ on:
         default: false
         type: boolean
   schedule:
-    # 每天 UTC 04:15（东京时间 13:15）自动检测上游更新
+    # 每天 UTC 04:15（东京时间 13:15 / 北京时间 12:15）自动检测上游更新
     - cron: "15 4 * * *"
 
 permissions:
   contents: write
+
+env:
+  OPENBSD_HOST: "cdn.openbsd.org"
+  OPENBSD_PATH: "/pub/OpenBSD/OpenSSH/portable"
 
 jobs:
   check-version:
@@ -26,7 +30,14 @@ jobs:
       - name: 获取上游 OpenSSH 最新稳定版本
         id: get_ver
         run: |
-          LATEST_TAR=$(curl -fsSL https://openbsd.org | grep -oE 'openssh-[0-9]+\.[0-9]+p[0-9]+\.tar\.gz' | sort -V | tail -n 1)
+          set -euo pipefail
+          BASE_URL="https://${OPENBSD_HOST}${OPENBSD_PATH}"
+          INDEX_HTML=$(curl -fsSL "${BASE_URL}/")
+          LATEST_TAR=$(echo "$INDEX_HTML" | grep -oE 'openssh-[0-9]+\.[0-9]+p[0-9]+\.tar\.gz' | sort -V | tail -n 1)
+          if [ -z "$LATEST_TAR" ]; then
+            echo "无法解析上游最新版本号"
+            exit 1
+          fi
           VERSION=$(echo "$LATEST_TAR" | sed -E 's/^openssh-(.*)\.tar\.gz$/\1/')
           echo "检测到上游最新版本: $VERSION"
           echo "version=$VERSION" >> $GITHUB_OUTPUT
@@ -68,8 +79,11 @@ jobs:
         env:
           SSH_VER: ${{ needs.check-version.outputs.version }}
         run: |
+          set -euo pipefail
           rpmdev-setuptree
-          wget -q "https://openbsd.org{SSH_VER}.tar.gz" -O ~/rpmbuild/SOURCES/openssh-${SSH_VER}.tar.gz
+          BASE_URL="https://${OPENBSD_HOST}${OPENBSD_PATH}"
+          TAR_NAME="openssh-${SSH_VER}.tar.gz"
+          wget -q "${BASE_URL}/${TAR_NAME}" -O ~/rpmbuild/SOURCES/"${TAR_NAME}"
 
           cat << 'EOF' > ~/rpmbuild/SPECS/openssh-pq.spec
           Name:           openssh-pq
@@ -103,13 +117,11 @@ jobs:
           rm -rf %{buildroot}
           make install DESTDIR=%{buildroot}
 
-          # 注册客户端全局 PATH 优先级
           mkdir -p %{buildroot}/etc/profile.d
           cat << 'PROFILE' > %{buildroot}/etc/profile.d/openssh-pq.sh
           export PATH="/usr/local/openssh-pq/bin:$PATH"
           PROFILE
 
-          # 写入 systemd 覆盖单元平滑接管系统 sshd 服务
           mkdir -p %{buildroot}/etc/systemd/system/sshd.service.d
           cat << 'UNIT' > %{buildroot}/etc/systemd/system/sshd.service.d/override.conf
           [Service]
@@ -126,7 +138,6 @@ jobs:
             restorecon -v /usr/local/openssh-pq/sbin/sshd >/dev/null 2>&1 || true
           fi
 
-          # 兼容无 systemd 的容器环境，仅在 systemd 运行时执行重载
           if [ -d /run/systemd/system ]; then
             systemctl daemon-reload
             if /usr/local/openssh-pq/sbin/sshd -t >/dev/null 2>&1; then
@@ -260,4 +271,3 @@ jobs:
           SSH_VER: ${{ needs.check-version.outputs.version }}
         run: |
           gh release create "$TAG" artifacts/*.rpm \
-            --title "OpenSSH PQ $SSH_VER RPM (Rocky Linux 9 & 10)" \
