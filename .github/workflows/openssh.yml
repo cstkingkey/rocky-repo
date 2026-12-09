@@ -47,11 +47,13 @@ jobs:
         id: check_rel
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.get_ver.outputs.tag }}
+          REPO: ${{ github.repository }}
         run: |
-          TAG="${{ steps.get_ver.outputs.tag }}"
           if [ "${{ inputs.force_build }}" == "true" ]; then
+            echo "已开启强制重编，准备构建 RPM！"
             echo "should_build=true" >> $GITHUB_OUTPUT
-          elif gh release view "$TAG" >/dev/null 2>&1; then
+          elif gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
             echo "Release $TAG 已存在，跳过本次编译。"
             echo "should_build=false" >> $GITHUB_OUTPUT
           else
