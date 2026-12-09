@@ -293,7 +293,7 @@ jobs:
             --title "OpenSSH PQ $SSH_VER RPM (Rocky Linux 9 & 10)" \
             --notes "已通过端到端安装与双向后量子连接测试（Rocky Linux 9 .el9 与 Rocky Linux 10 .el10）。支持 ML-KEM-768 密钥交换、ML-DSA-44-Ed25519 签名、SFTP 及 SELinux 自动配置。"
 
-  publish-dnf-repo:
+    publish-dnf-repo:
     needs: [check-version, build-and-test-rpm]
     runs-on: ubuntu-latest
     container:
@@ -313,11 +313,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
+          SERVER_HOST: "github.com"
         run: |
           mkdir -p /tmp/repo
           cd /tmp/repo
-          if git ls-remote --exit-code --heads "https://x-access-token:${GH_TOKEN}@https://github.com{REPO}.git" gh-pages >/dev/null 2>&1; then
-            git clone --depth 1 -b gh-pages "https://x-access-token:${GH_TOKEN}@https://github.com{REPO}.git" .
+          REMOTE_URL="https://x-access-token:${GH_TOKEN}@${SERVER_HOST}/${REPO}.git"
+          if git ls-remote --exit-code --heads "$REMOTE_URL" gh-pages >/dev/null 2>&1; then
+            git clone --depth 1 -b gh-pages "$REMOTE_URL" .
           else
             git init
             git checkout -b gh-pages
@@ -327,7 +329,6 @@ jobs:
         env:
           GPG_PRIV: ${{ secrets.GPG_PRIVATE_KEY }}
         run: |
-          # 1. 导入 GPG 私钥并导出公钥文件到仓库根目录
           echo "$GPG_PRIV" | gpg --batch --import
           KEY_ID=$(gpg --list-secret-keys --with-colons | awk -F: '/^sec:/ {print $5; exit}')
           gpg --armor --export "$KEY_ID" > /tmp/repo/RPM-GPG-KEY-openssh-pq
@@ -337,7 +338,6 @@ jobs:
           %_gpg_name ${KEY_ID}
           EOF
 
-          # 2. 按 Rocky 9 (.el9) 和 Rocky 10 (.el10) 分类放入对应架构目录并签名
           mkdir -p /tmp/repo/9/x86_64 /tmp/repo/10/x86_64
 
           cp -f /tmp/new-rpms/*.el9.x86_64.rpm /tmp/repo/9/x86_64/
@@ -346,7 +346,6 @@ jobs:
           rpm --addsign /tmp/repo/9/x86_64/*.rpm
           rpm --addsign /tmp/repo/10/x86_64/*.rpm
 
-          # 3. 清理过旧版本（每个目录仅保留最新的 3 个版本，防止仓库无限膨胀）
           for dir in /tmp/repo/9/x86_64 /tmp/repo/10/x86_64; do
             ls -t "$dir"/*.rpm | tail -n +4 | xargs -r rm -f
             createrepo_c --update "$dir"
@@ -358,10 +357,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
+          SERVER_HOST: "github.com"
         run: |
           cd /tmp/repo
+          REMOTE_URL="https://x-access-token:${GH_TOKEN}@${SERVER_HOST}/${REPO}.git"
           git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@https://github.com"
+          git config user.email "41898282+github-actions[bot]@users.noreply.${SERVER_HOST}"
           git add -A
           git commit -m "chore(repo): update RPM packages and repodata"
-          git push -f "https://x-access-token:${GH_TOKEN}@https://github.com{REPO}.git" gh-pages
+          git push -f "$REMOTE_URL" gh-pages
