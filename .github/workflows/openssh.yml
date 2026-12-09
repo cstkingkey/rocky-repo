@@ -192,7 +192,7 @@ jobs:
 
           echo "=== 2. 验证环境变量与二进制版本 ==="
           source /etc/profile.d/openssh-pq.sh
-          which ssh | grep -q "/usr/local/openssh-pq/bin/ssh"
+          command -v ssh | grep -q "/usr/local/openssh-pq/bin/ssh"
           ssh -V 2>&1 | grep -q "OpenSSH_${SSH_VER}"
           echo "版本校验通过: $(ssh -V 2>&1)"
 
