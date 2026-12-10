@@ -9,8 +9,7 @@ on:
         default: false
         type: boolean
   schedule:
-    # 每天 UTC 04:15（东京时间 13:15 / 北京时间 12:15）自动检测上游更新
-    - cron: "15 4 * * *"
+    - cron: "23 5 * * *"
 
 permissions:
   contents: write
