@@ -13,7 +13,8 @@ on:
 
 permissions:
   contents: write
-
+  actions: write
+  
 env:
   OPENBSD_HOST: "cdn.openbsd.org"
   OPENBSD_PATH: "/pub/OpenBSD/OpenSSH/portable"
@@ -59,7 +60,13 @@ jobs:
             echo "发现新版本 $TAG，准备构建并测试 RPM！"
             echo "should_build=true" >> $GITHUB_OUTPUT
           fi
-
+          
+      - name: Delete workflow runs
+        uses: Mattraks/delete-workflow-runs@main
+        with:
+          retain_days: 1
+          keep_minimum_runs: 3
+          
   build-and-test-rpm:
     needs: check-version
     if: needs.check-version.outputs.should_build == 'true'
