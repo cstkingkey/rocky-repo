@@ -302,6 +302,8 @@ jobs:
   publish-dnf-repo:
     needs: [check-version, build-and-test-rpm]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     container:
       image: rockylinux/rockylinux:10
     steps:
@@ -315,20 +317,18 @@ jobs:
           path: /tmp/new-rpms
           merge-multiple: true
 
-      - name: 拉取现有 gh-pages 仓库历史（保留多版本并存）
+      - name: 拉取现有 gh-pages 文件（仅用于保留上一版 RPM）
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           SERVER_HOST: "github.com"
         run: |
+          git config --global --add safe.directory /tmp/repo
           mkdir -p /tmp/repo
           cd /tmp/repo
           REMOTE_URL="https://x-access-token:${GH_TOKEN}@${SERVER_HOST}/${REPO}.git"
           if git ls-remote --exit-code --heads "$REMOTE_URL" gh-pages >/dev/null 2>&1; then
             git clone --depth 1 -b gh-pages "$REMOTE_URL" .
-          else
-            git init
-            git checkout -b gh-pages
           fi
 
       - name: 导入 GPG 密钥、对 RPM 包签名并更新 repodata 索引
@@ -344,31 +344,47 @@ jobs:
           %_gpg_name ${KEY_ID}
           EOF
 
-          mkdir -p /tmp/repo/9/x86_64 /tmp/repo/10/x86_64
+          if compgen -G "/tmp/new-rpms/*.rpm" > /dev/null; then
+            rpm --addsign /tmp/new-rpms/*.rpm
+          fi
 
-          cp -f /tmp/new-rpms/*.el9.x86_64.rpm /tmp/repo/9/x86_64/
-          cp -f /tmp/new-rpms/*.el10.x86_64.rpm /tmp/repo/10/x86_64/
+          for ver in 9 10; do
+            dir="/tmp/repo/${ver}/x86_64"
+            mkdir -p "$dir"
+            
+            if compgen -G "/tmp/new-rpms/*.el${ver}.x86_64.rpm" > /dev/null; then
+              cp -f /tmp/new-rpms/*.el${ver}.x86_64.rpm "$dir/"
+            fi
 
-          rpm --addsign /tmp/repo/9/x86_64/*.rpm
-          rpm --addsign /tmp/repo/10/x86_64/*.rpm
+            if compgen -G "$dir/*.rpm" > /dev/null; then
+              # 每个子包仅保留最新 2 个版本（当前版 + 上一版），第 3 个起删除以节省空间
+              rpm -qp --qf '%{NAME}\n' "$dir"/*.rpm 2>/dev/null | sort -u | while read -r pkg; do
+                ls -t "$dir"/${pkg}-[0-9]*.rpm 2>/dev/null | tail -n +3 | xargs -r rm -f
+              done
 
-          for dir in /tmp/repo/9/x86_64 /tmp/repo/10/x86_64; do
-            ls -t "$dir"/*.rpm | tail -n +4 | xargs -r rm -f
-            createrepo_c --update "$dir"
-            rm -f "$dir/repodata/repomd.xml.asc"
-            gpg --batch --detach-sign --armor "$dir/repodata/repomd.xml"
+              # 彻底清理旧 repodata 再重建，防止废弃的元数据文件累积
+              rm -rf "$dir/repodata"
+              createrepo_c "$dir"
+              gpg --batch --detach-sign --armor "$dir/repodata/repomd.xml"
+            fi
           done
 
-      - name: 推送更新后的 DNF 软件源到 gh-pages
+      - name: 重置 Git 历史并推送瘦身后的 DNF 源到 gh-pages
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           SERVER_HOST: "github.com"
         run: |
           cd /tmp/repo
+          # 彻底删除旧的 .git 历史，防止被删除的旧 RPM 继续占用远程仓库体积
+          rm -rf .git
+          git init
+          git checkout -b gh-pages
+          
           REMOTE_URL="https://x-access-token:${GH_TOKEN}@${SERVER_HOST}/${REPO}.git"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.${SERVER_HOST}"
+          
           git add -A
-          git commit -m "chore(repo): update RPM packages and repodata"
+          git commit -m "chore(repo): publish RPM packages (single-commit snapshot)"
           git push -f "$REMOTE_URL" gh-pages
