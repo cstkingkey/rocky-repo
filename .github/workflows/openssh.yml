@@ -199,10 +199,25 @@ jobs:
           dnf install -y "${GITHUB_WORKSPACE}"/dist/openssh-pq-*.rpm
 
           echo "=== 2. 验证环境变量与二进制版本 ==="
+          ls -la /etc/profile.d/openssh-pq.sh
+          cat /etc/profile.d/openssh-pq.sh
+
+          # 临时放宽 -u 检查，防止 profile 脚本引用未定义变量导致退出
+          set +u
           source /etc/profile.d/openssh-pq.sh
-          command -v ssh | grep -q "/usr/local/openssh-pq/bin/ssh"
-          ssh -V 2>&1 | grep -q "OpenSSH_${SSH_VER}"
-          echo "版本校验通过: $(ssh -V 2>&1)"
+          set -u
+
+          echo "当前 PATH: $PATH"
+          ACTUAL_SSH_PATH="$(command -v ssh)"
+          echo "实际 ssh 路径: ${ACTUAL_SSH_PATH}"
+          echo "期望版本变量 SSH_VER: '${SSH_VER}'"
+          ACTUAL_SSH_VER="$(ssh -V 2>&1)"
+          echo "实际 ssh -V 输出: ${ACTUAL_SSH_VER}"
+
+          echo "${ACTUAL_SSH_PATH}" | grep -q "/usr/local/openssh-pq/bin/ssh"
+          echo "${ACTUAL_SSH_VER}" | grep -q "OpenSSH_${SSH_VER#v}"
+          echo "版本校验通过: ${ACTUAL_SSH_VER}"
+
 
           echo "=== 3. 验证后量子算法支持 (ML-KEM 与 ML-DSA) ==="
           ssh -Q kex | grep -q "mlkem768x25519-sha256"
