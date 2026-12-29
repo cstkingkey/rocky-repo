@@ -95,8 +95,10 @@ jobs:
           wget -q "${BASE_URL}/${TAR_NAME}" -O "${DEST_TAR}"
 
           # 自动提取压缩包内真实的顶层目录名（例如可能叫 openssh-10.7p1 或 openssh-10.7p2）
-          SRC_DIR="$(tar -tzf "${DEST_TAR}" | head -n 1 | cut -d/ -f1)"
+          # 使用 awk 提取首个非 "./" 的顶层目录名，并让 awk 正常读取结束避免 SIGPIPE
+          SRC_DIR="$(tar -tzf "${DEST_TAR}" | awk -F/ '!/^\.\// && $1 != "" { if (!found) { print $1; found=1 } }')"
           echo "检测到源码包顶层目录为: ${SRC_DIR}"
+
 
           cat << 'EOF' > ~/rpmbuild/SPECS/openssh-pq.spec
           %global debug_package %{nil}
