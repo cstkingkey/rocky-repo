@@ -93,6 +93,10 @@ jobs:
           TAR_NAME="openssh-${SSH_VER}.tar.gz"
           wget -q "${BASE_URL}/${TAR_NAME}" -O ~/rpmbuild/SOURCES/"${TAR_NAME}"
 
+          # 自动提取压缩包内真实的顶层目录名（例如可能叫 openssh-10.7p1 或 openssh-10.7p2）
+          SRC_DIR="$(tar -tzf "${DEST_TAR}" | head -n 1 | cut -d/ -f1)"
+          echo "检测到源码包顶层目录为: ${SRC_DIR}"
+
           cat << 'EOF' > ~/rpmbuild/SPECS/openssh-pq.spec
           %global debug_package %{nil}
           
@@ -112,7 +116,7 @@ jobs:
           supporting full Post-Quantum key exchange and signatures while reusing /etc/ssh configs.
 
           %prep
-          %setup -q -n openssh-%{version}
+          %setup -q -n %{src_dir}
 
           %build
           export CFLAGS="-O3 -march=x86-64-v3 -flto=auto -pipe -fPIC -fstack-protector-strong"
@@ -185,7 +189,10 @@ jobs:
           - Automated build of OpenSSH Portable with Post-Quantum support
           EOF
 
-          rpmbuild -bb --define "ssh_ver ${SSH_VER}" ~/rpmbuild/SPECS/openssh-pq.spec
+          rpmbuild -bb \
+            --define "ssh_ver ${SSH_VER}" \
+            --define "src_dir ${SRC_DIR}" \
+            ~/rpmbuild/SPECS/openssh-pq.spec
 
           mkdir -p "${GITHUB_WORKSPACE}/dist"
           cp ~/rpmbuild/RPMS/*/*.rpm "${GITHUB_WORKSPACE}/dist/"
