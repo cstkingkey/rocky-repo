@@ -91,7 +91,8 @@ jobs:
           rpmdev-setuptree
           BASE_URL="https://${OPENBSD_HOST}${OPENBSD_PATH}"
           TAR_NAME="openssh-${SSH_VER}.tar.gz"
-          wget -q "${BASE_URL}/${TAR_NAME}" -O ~/rpmbuild/SOURCES/"${TAR_NAME}"
+          DEST_TAR=~/rpmbuild/SOURCES/"${TAR_NAME}"
+          wget -q "${BASE_URL}/${TAR_NAME}" -O "${DEST_TAR}"
 
           # 自动提取压缩包内真实的顶层目录名（例如可能叫 openssh-10.7p1 或 openssh-10.7p2）
           SRC_DIR="$(tar -tzf "${DEST_TAR}" | head -n 1 | cut -d/ -f1)"
